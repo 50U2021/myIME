@@ -249,6 +249,19 @@ final class KeyboardViewController: UIInputViewController {
             // 候補を選んでいる途中なら、その候補で確定してから続ける
             commit(selection)
         }
+        // 句読点: 表示中の変換で確定して、句読点をそのまま入れる（候補は出さない）
+        if session.isComposing, let text = session.commitWithPunctuation(character, leftContext: "") {
+            finishMarkedText(text)
+            updateKeyTitles()
+            updateBar()
+            return
+        }
+        if !session.isComposing,
+           let mark = session.commitWithPunctuation(character, leftContext: textDocumentProxy.documentContextBeforeInput ?? "") {
+            textDocumentProxy.insertText(mark)
+            updateBar()
+            return
+        }
         session.clearPredictions()
         let leftContext = textDocumentProxy.documentContextBeforeInput ?? ""
         let direct = character.contains(where: { $0.isUppercase })

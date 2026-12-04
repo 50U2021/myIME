@@ -88,3 +88,13 @@ final class OrderingTests: XCTestCase {
         XCTAssertEqual(ordered.map(\.text), ["まで", "迄", "made"])
     }
 }
+
+final class PunctuationTests: XCTestCase {
+    func testSymbolOnlyCandidatesAreHidden() {
+        XCTAssertTrue(CompositionSession.isOnlySymbols("。"))
+        XCTAssertTrue(CompositionSession.isOnlySymbols("！"))
+        XCTAssertTrue(CompositionSession.isOnlySymbols("、"))
+        XCTAssertFalse(CompositionSession.isOnlySymbols("です。"))
+        XCTAssertFalse(CompositionSession.isOnlySymbols("ー"))
+    }
+}

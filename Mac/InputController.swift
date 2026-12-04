@@ -120,7 +120,13 @@ final class MyIMEInputController: IMKInputController {
             return true
         }
         guard let text = printableText(event) else { return false }
-        startOrContinueComposing(text, leftContext: leftContext())
+        let context = leftContext()
+        if let mark = session.commitWithPunctuation(text, leftContext: context) {
+            insertText(mark)
+            panel.hide()
+            return true
+        }
+        startOrContinueComposing(text, leftContext: context)
         return true
     }
 
@@ -181,6 +187,14 @@ final class MyIMEInputController: IMKInputController {
             return true
         default:
             break
+        }
+
+        // 句読点: 表示中の変換で確定して、句読点をそのまま入れる（候補は出さない）
+        if selection == nil, let key = event.characters,
+           let text = session.commitWithPunctuation(key, leftContext: "") {
+            insertText(text)
+            panel.hide()
+            return true
         }
 
         if let selection, let n = digit(event), n >= 1 {

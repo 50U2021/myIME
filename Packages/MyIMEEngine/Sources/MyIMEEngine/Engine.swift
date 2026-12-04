@@ -165,6 +165,36 @@ public final class CompositionSession {
 
     static let japanesePunctuation: [String: String] = [",": "、", ".": "。", "-": "ー"]
 
+    /// 候補を出さずにすぐ入力する句読点・記号。英語の文脈ならそのまま、日本語なら全角
+    static let immediatePunctuation: [String: String] = [",": "、", ".": "。", "!": "！", "?": "？"]
+
+    /// 句読点キーなら、入力すべき文字を返す（入力中の文字は先に確定しておくこと）。句読点でなければ nil
+    public func punctuation(for key: String, leftContext: String) -> String? {
+        guard let japanese = Self.immediatePunctuation[key] else { return nil }
+        return LanguageArbiter.contextLanguage(of: leftContext) > 0 ? key : japanese
+    }
+
+    /// 句読点キーなら、入力中の文字をライブ変換のまま確定し、確定した文字＋句読点を返す。句読点でなければ nil
+    public func commitWithPunctuation(_ key: String, leftContext: String) -> String? {
+        guard Self.immediatePunctuation[key] != nil else { return nil }
+        if isComposing {
+            let english = englishFirst
+            let committed = commitLive()
+            let mark = english || LanguageArbiter.isEnglishText(committed) ? key : Self.immediatePunctuation[key]!
+            clearPredictions()
+            lastCommitted = nil
+            return committed + mark
+        }
+        clearPredictions()
+        lastCommitted = nil
+        return punctuation(for: key, leftContext: leftContext)
+    }
+
+    /// 記号だけの候補（「。」「！」など）は候補に出さない
+    static func isOnlySymbols(_ text: String) -> Bool {
+        text.allSatisfy { $0.isPunctuation || $0.isSymbol || $0.isWhitespace }
+    }
+
     public func deleteBackward() {
         guard isComposing else { return }
         composing.deleteBackwardFromCursorPosition(count: 1)
@@ -233,7 +263,8 @@ public final class CompositionSession {
         // 入力中の予測（最大3件）
         var predictionSeen = Set<String>()
         typingPredictions = result.predictionResults.compactMap { candidate in
-            guard !candidate.text.isEmpty, predictionSeen.insert(candidate.text).inserted else { return nil }
+            guard !candidate.text.isEmpty, !Self.isOnlySymbols(candidate.text),
+                  predictionSeen.insert(candidate.text).inserted else { return nil }
             return Suggestion(text: candidate.text, isEnglish: false, source: .candidate(candidate))
         }.prefix(3).map { $0 }
         if englishFirst, let english = suggestions.first, !predictionSeen.contains(english.text) {
@@ -370,7 +401,8 @@ public final class CompositionSession {
         let all = engine.converter.requestPostCompositionPredictionCandidates(leftSideCandidate: last, options: engine.options)
         var seen = Set<String>()
         predictionCandidates = all.filter { candidate in
-            guard case .additional = candidate.type, !candidate.text.isEmpty else { return false }
+            guard case .additional = candidate.type, !candidate.text.isEmpty,
+                  !Self.isOnlySymbols(candidate.text) else { return false }
             return seen.insert(candidate.text).inserted
         }
         predictionCandidates = Array(predictionCandidates.prefix(3))
