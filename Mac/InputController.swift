@@ -1,0 +1,332 @@
+import Cocoa
+import Carbon.HIToolbox
+import InputMethodKit
+import MyIMEEngine
+
+/// 入力欄ごとに1つ作られる。キー入力が来た時だけ動く（待機中は何もしない）。
+@objc(MyIMEInputController)
+final class MyIMEInputController: IMKInputController {
+    private let session = Shared.engine.makeSession()
+    private var panel: CandidatePanel { Shared.candidatePanel }
+
+    /// 日本語モード（false なら素通しの英字入力）
+    private var japaneseMode = true
+    /// 変換候補を選んでいる位置（nil なら選んでいない）
+    private var selection: Int?
+    /// 確定後の「次の候補」を選んでいる位置
+    private var predictionSelection: Int?
+
+    // MARK: - IMK
+
+    override func recognizedEvents(_ sender: Any!) -> Int {
+        Int(NSEvent.EventTypeMask.keyDown.rawValue)
+    }
+
+    override func activateServer(_ sender: Any!) {
+        super.activateServer(sender)
+        session.resetContext()
+    }
+
+    override func deactivateServer(_ sender: Any!) {
+        commitComposingText()
+        panel.hide()
+        Shared.engine.flushLearning()
+        super.deactivateServer(sender)
+    }
+
+    override func commitComposition(_ sender: Any!) {
+        commitComposingText()
+        panel.hide()
+    }
+
+    override func setValue(_ value: Any!, forTag tag: Int, client sender: Any!) {
+        if let mode = value as? String {
+            let japanese = mode.hasSuffix("Japanese")
+            if !japanese { commitComposingText() }
+            japaneseMode = japanese
+            panel.hide()
+        }
+        super.setValue(value, forTag: tag, client: sender)
+    }
+
+    override func handle(_ event: NSEvent!, client sender: Any!) -> Bool {
+        guard let event, event.type == .keyDown else { return false }
+        let keyCode = Int(event.keyCode)
+
+        // 英数 / かな キー
+        if keyCode == kVK_JIS_Eisu {
+            commitComposingText()
+            panel.hide()
+            japaneseMode = false
+            return true
+        }
+        if keyCode == kVK_JIS_Kana {
+            japaneseMode = true
+            return true
+        }
+        guard japaneseMode else { return false }
+
+        // ⌘・⌃・⌥ 付きはアプリに任せる（入力中なら先に確定）
+        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if !modifiers.intersection([.command, .control, .option]).isEmpty {
+            commitComposingText()
+            panel.hide()
+            return false
+        }
+
+        if session.isComposing {
+            return handleComposing(event, keyCode: keyCode)
+        }
+        return handleIdle(event, keyCode: keyCode)
+    }
+
+    // MARK: - 入力中でない時
+
+    private func handleIdle(_ event: NSEvent, keyCode: Int) -> Bool {
+        // 確定後の「次の候補」が出ている時
+        if !session.predictions.isEmpty {
+            switch keyCode {
+            case kVK_Tab, kVK_DownArrow:
+                predictionSelection = ((predictionSelection ?? -1) + 1) % session.predictions.count
+                showPredictions()
+                return true
+            case kVK_UpArrow where predictionSelection != nil:
+                predictionSelection = max(0, (predictionSelection ?? 0) - 1)
+                showPredictions()
+                return true
+            case kVK_Return, kVK_ANSI_KeypadEnter:
+                if let index = predictionSelection {
+                    commitPrediction(index)
+                    return true
+                }
+            case kVK_Escape:
+                hidePredictions()
+                return true
+            default:
+                if let index = predictionSelection, let n = digit(event), n >= 1,
+                   index / CandidatePanel.maxRows * CandidatePanel.maxRows + n - 1 < session.predictions.count {
+                    commitPrediction(index / CandidatePanel.maxRows * CandidatePanel.maxRows + n - 1)
+                    return true
+                }
+            }
+            hidePredictions()
+        }
+
+        if keyCode == kVK_Space {
+            // 直前が日本語なら全角空白、英語なら半角空白
+            let context = leftContext()
+            let space = LanguageArbiter.contextLanguage(of: context) < 0 ? "\u{3000}" : " "
+            insertText(space)
+            return true
+        }
+        guard let text = printableText(event) else { return false }
+        startOrContinueComposing(text, leftContext: leftContext())
+        return true
+    }
+
+    // MARK: - 入力中
+
+    private func handleComposing(_ event: NSEvent, keyCode: Int) -> Bool {
+        switch keyCode {
+        case kVK_Return, kVK_ANSI_KeypadEnter:
+            if let selection {
+                commitSuggestion(selection)
+            } else if session.englishFirst {
+                commitSuggestion(0)
+            } else {
+                insertText(session.commitAsIs())
+                afterCommit()
+            }
+            return true
+        case kVK_Space:
+            if selection == nil && session.englishFirst {
+                // 英語と判定: 英単語を確定して空白を入れる
+                commitSuggestion(0, trailingSpace: true)
+            } else {
+                moveSelection(by: 1)
+            }
+            return true
+        case kVK_Tab:
+            commitSuggestion(selection ?? 0)
+            return true
+        case kVK_Delete:
+            if selection != nil {
+                selection = nil
+            } else {
+                session.deleteBackward()
+            }
+            updateComposingDisplay()
+            return true
+        case kVK_Escape:
+            if selection != nil {
+                selection = nil
+                updateComposingDisplay()
+            } else {
+                session.cancel()
+                setMarkedText("")
+                panel.hide()
+            }
+            return true
+        case kVK_DownArrow:
+            moveSelection(by: 1)
+            return true
+        case kVK_UpArrow:
+            moveSelection(by: -1)
+            return true
+        case kVK_LeftArrow, kVK_RightArrow:
+            return true
+        default:
+            break
+        }
+
+        if let selection, let n = digit(event), n >= 1 {
+            let index = selection / CandidatePanel.maxRows * CandidatePanel.maxRows + n - 1
+            if index < session.suggestions.count {
+                commitSuggestion(index)
+                return true
+            }
+        }
+        guard let text = printableText(event) else { return true }
+        if let selection {
+            // 候補を選んでいる途中で次の文字を打ったら、選んでいた候補で確定して続ける
+            commitSuggestion(selection)
+        }
+        startOrContinueComposing(text, leftContext: leftContext())
+        return true
+    }
+
+    // MARK: - 動作
+
+    private func startOrContinueComposing(_ text: String, leftContext: String) {
+        selection = nil
+        let direct = text.contains(where: { $0.isUppercase })
+        session.insert(text, leftContext: leftContext, direct: direct)
+        updateComposingDisplay()
+    }
+
+    private func moveSelection(by delta: Int) {
+        let count = session.suggestions.count
+        guard count > 0 else { return }
+        selection = ((selection ?? -1) + delta + count) % count
+        updateComposingDisplay()
+    }
+
+    private func commitSuggestion(_ index: Int, trailingSpace: Bool = false) {
+        let text = session.commit(at: index)
+        selection = nil
+        insertText(trailingSpace ? text + " " : text)
+        if session.isComposing {
+            updateComposingDisplay()
+        } else {
+            afterCommit()
+        }
+    }
+
+    private func commitComposingText() {
+        guard session.isComposing else { return }
+        if let selection {
+            commitSuggestion(selection)
+        }
+        if session.isComposing {
+            insertText(session.commitAsIs())
+        }
+        selection = nil
+        session.clearPredictions()
+    }
+
+    private func afterCommit() {
+        session.updatePredictions()
+        predictionSelection = nil
+        if session.predictions.isEmpty {
+            panel.hide()
+        } else {
+            showPredictions()
+        }
+    }
+
+    private func commitPrediction(_ index: Int) {
+        insertText(session.commitPrediction(at: index))
+        predictionSelection = nil
+        if session.predictions.isEmpty {
+            panel.hide()
+        } else {
+            showPredictions()
+        }
+    }
+
+    private func hidePredictions() {
+        session.clearPredictions()
+        predictionSelection = nil
+        panel.hide()
+    }
+
+    // MARK: - 表示
+
+    private func updateComposingDisplay() {
+        guard session.isComposing else {
+            setMarkedText("")
+            panel.hide()
+            return
+        }
+        if let selection, session.suggestions.indices.contains(selection) {
+            setMarkedText(session.suggestions[selection].text, thick: true)
+        } else {
+            setMarkedText(session.composingText)
+        }
+        let footer = session.englishFirst ? "英語: スペースで確定" : nil
+        panel.show(items: session.suggestions.map(\.text), selected: selection, footer: footer, cursorRect: cursorRect())
+    }
+
+    private func showPredictions() {
+        panel.show(items: session.predictions, selected: predictionSelection, footer: "Tab: 次の候補を選ぶ", cursorRect: cursorRect())
+    }
+
+    // MARK: - クライアント（入力先のアプリ）とのやりとり
+
+    private func insertText(_ text: String) {
+        guard let client = self.client(), !text.isEmpty else { return }
+        client.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
+    }
+
+    private func setMarkedText(_ text: String, thick: Bool = false) {
+        guard let client = self.client() else { return }
+        let style = thick ? NSUnderlineStyle.thick : NSUnderlineStyle.single
+        let attributed = NSAttributedString(string: text, attributes: [.underlineStyle: style.rawValue])
+        client.setMarkedText(
+            attributed,
+            selectionRange: NSRange(location: (text as NSString).length, length: 0),
+            replacementRange: NSRange(location: NSNotFound, length: 0)
+        )
+    }
+
+    private func leftContext() -> String {
+        guard let client = self.client() else { return "" }
+        let selected = client.selectedRange()
+        guard selected.location != NSNotFound, selected.location > 0 else { return "" }
+        let start = max(0, selected.location - 40)
+        let range = NSRange(location: start, length: selected.location - start)
+        return client.attributedSubstring(from: range)?.string ?? ""
+    }
+
+    private func cursorRect() -> NSRect {
+        guard let client = self.client() else { return .zero }
+        var rect = NSRect.zero
+        _ = client.attributes(forCharacterIndex: 0, lineHeightRectangle: &rect)
+        return rect
+    }
+
+    // MARK: - キーの文字
+
+    /// 入力として扱う文字（英数字・記号）。それ以外は nil。
+    private func printableText(_ event: NSEvent) -> String? {
+        guard let characters = event.characters, characters.count == 1,
+              let scalar = characters.unicodeScalars.first,
+              scalar.isASCII, scalar.value >= 0x21, scalar.value < 0x7F else { return nil }
+        return characters
+    }
+
+    private func digit(_ event: NSEvent) -> Int? {
+        guard let characters = event.characters, characters.count == 1 else { return nil }
+        return Int(characters)
+    }
+}

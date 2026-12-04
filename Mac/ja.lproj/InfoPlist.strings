@@ -1,0 +1,3 @@
+CFBundleName = "MyIME";
+com.apple.inputmethod.Japanese = "MyIME（日本語）";
+com.apple.inputmethod.Roman = "MyIME（英字）";

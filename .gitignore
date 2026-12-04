@@ -1,0 +1,6 @@
+MyIME.xcodeproj/
+Local.xcconfig
+build/
+.build/
+.swiftpm/
+DerivedData/

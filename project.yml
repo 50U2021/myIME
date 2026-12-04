@@ -1,0 +1,70 @@
+# XcodeGen の設定。`xcodegen` を実行すると MyIME.xcodeproj が作られる（setup_mac.sh が自動で行う）
+name: MyIME
+configFiles:
+  Debug: Local.xcconfig
+  Release: Local.xcconfig
+options:
+  deploymentTarget:
+    iOS: "17.0"
+    macOS: "13.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    GENERATE_INFOPLIST_FILE: NO
+packages:
+  MyIMEEngine:
+    path: Packages/MyIMEEngine
+targets:
+  MyIMEMac:
+    type: application
+    platform: macOS
+    scheme: {}
+    sources:
+      - path: Mac
+    settings:
+      base:
+        PRODUCT_NAME: MyIME
+        PRODUCT_BUNDLE_IDENTIFIER: $(BUNDLE_ID_PREFIX).inputmethod.MyIME
+        INFOPLIST_FILE: Mac/Info.plist
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGN_IDENTITY: "-"
+        DEVELOPMENT_TEAM: ""
+        ENABLE_HARDENED_RUNTIME: NO
+        COMBINE_HIDPI_IMAGES: YES
+    dependencies:
+      - package: MyIMEEngine
+        product: MyIMEEngine
+  MyIMEiOS:
+    type: application
+    platform: iOS
+    scheme: {}
+    sources:
+      - path: iOS/App
+    settings:
+      base:
+        PRODUCT_NAME: MyIME
+        PRODUCT_BUNDLE_IDENTIFIER: $(BUNDLE_ID_PREFIX).myime
+        INFOPLIST_FILE: iOS/App/Info.plist
+        CODE_SIGN_STYLE: Automatic
+        TARGETED_DEVICE_FAMILY: "1"
+    dependencies:
+      - target: MyIMEKeyboard
+  MyIMEKeyboard:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: iOS/Keyboard
+    settings:
+      base:
+        PRODUCT_NAME: MyIMEKeyboard
+        PRODUCT_BUNDLE_IDENTIFIER: $(BUNDLE_ID_PREFIX).myime.keyboard
+        INFOPLIST_FILE: iOS/Keyboard/Info.plist
+        CODE_SIGN_STYLE: Automatic
+        TARGETED_DEVICE_FAMILY: "1"
+        APPLICATION_EXTENSION_API_ONLY: YES
+    dependencies:
+      - package: MyIMEEngine
+        product: MyIMEEngine
