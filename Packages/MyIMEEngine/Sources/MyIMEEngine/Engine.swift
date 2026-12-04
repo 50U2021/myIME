@@ -14,6 +14,8 @@ public struct Suggestion: Equatable {
         case raw
         /// 診断表示（"zzstats" と打つと出る）
         case diagnostics
+        /// 打ち間違いの直し案。番号は CompositionSession.correctionInputs の位置
+        case correction(Candidate, Int)
     }
 }
 
@@ -25,6 +27,8 @@ public final class IMEEngine {
     let storageDirectory: URL
     private let versionString: String
     public internal(set) var latency = LatencyStats()
+    /// 打ち間違いの直し案を探すのにかかった時間
+    public internal(set) var typoLatency = LatencyStats()
     private var commitsSinceFlush = 0
 
     /// - Parameter storageDirectory: 学習データを置くフォルダ（無ければ作る）
@@ -60,6 +64,16 @@ public final class IMEEngine {
         )
     }
 
+    /// 打ち間違いの直し案を調べる時の設定。最上位の候補だけ要るので軽くする
+    var correctionOptions: ConvertRequestOptions {
+        var o = options
+        o.N_best = 3
+        o.requireJapanesePrediction = .disabled
+        o.englishCandidateInRoman2KanaInput = false
+        o.specialCandidateProviders = []
+        return o
+    }
+
     func didCommit() {
         commitsSinceFlush += 1
         if commitsSinceFlush >= 20 {
@@ -84,7 +98,8 @@ public final class IMEEngine {
         let p50 = latency.percentile(0.5).map { String(format: "%.1fms", $0) } ?? "-"
         let p99 = latency.percentile(0.99).map { String(format: "%.1fms", $0) } ?? "-"
         let mem = MemoryFootprint.currentMB().map { String(format: "%.0fMB", $0) } ?? "-"
-        return "p50 \(p50) / p99 \(p99) / mem \(mem) / n=\(latency.count)"
+        let typo = typoLatency.percentile(0.99).map { String(format: "%.0fms", $0) } ?? "-"
+        return "p50 \(p50) / p99 \(p99) / 直し案p99 \(typo) / mem \(mem) / n=\(latency.count)"
     }
 }
 
@@ -117,6 +132,10 @@ public final class CompositionSession {
     /// 英語を最優先にしている（スペースで英単語＋空白を確定してよい）
     public private(set) var englishFirst = false
     public private(set) var englishScore: Double = 0
+
+    // 打ち間違いの直し案（スペースで変換を始めた時に1回だけ調べる）
+    private var correctionInputs: [ComposingText] = []
+    private var correctionsChecked = false
 
     // 確定後の「次の候補」
     private var lastCommitted: Candidate?
@@ -215,9 +234,13 @@ public final class CompositionSession {
         liveIndex = nil
         englishFirst = false
         englishScore = 0
+        correctionInputs = []
+        correctionsChecked = false
     }
 
     private func refresh() {
+        correctionInputs = []
+        correctionsChecked = false
         let start = DispatchTime.now()
         let result = engine.converter.requestCandidates(composing, options: engine.options)
         let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1_000_000
@@ -288,9 +311,93 @@ public final class CompositionSession {
     }
 
     private func coversWholeInput(_ candidate: Candidate) -> Bool {
-        var copy = composing
+        Self.covers(candidate, composing)
+    }
+
+    private static func covers(_ candidate: Candidate, _ input: ComposingText) -> Bool {
+        var copy = input
         copy.prefixComplete(composingCount: candidate.composingCount)
         return copy.isEmpty
+    }
+
+    // MARK: - 打ち間違いの直し案
+
+    /// 1か所の打ち間違いにかける重み（変換エンジンの点数の単位）。起こりやすさ(cost)に掛けて使う
+    static let typoPenalty: Float = 4
+    /// これ以上はっきり自然なら、直し案を候補の先頭に置く
+    static let strongCorrectionMargin: Float = 6
+    /// 直し案を探すのに使ってよい時間（秒）。長い文でも変換が遅くならないように打ち切る
+    static let typoTimeBudget: Double = 0.08
+
+    /// 打ち間違いの直し案を探して、候補に加える。スペースで変換を始める時に呼ぶ。
+    /// 単語ごとのルールは使わない。キーボードで隣のキー・入れ替わり・余計な1文字を考え、
+    /// 変換した結果が打った通りより明らかに自然な時だけ候補に出す。
+    /// - Returns: 直し案を加えたら true
+    @discardableResult
+    public func addTypoCorrections() -> Bool {
+        guard isComposing, !correctionsChecked, !englishFirst else { return false }
+        correctionsChecked = true
+        // ローマ字で打った入力だけが対象（大文字・記号・かなを含むなら調べない）
+        let allRoman = composing.input.allSatisfy { element in
+            if case .roman2kana = element.inputStyle { return true }
+            return false
+        }
+        guard allRoman else { return false }
+        // 打った通りに変換した時の、入力全体をまとめた最上位の候補
+        let literal = suggestions.lazy.compactMap { suggestion -> Candidate? in
+            guard !suggestion.isEnglish, case .candidate(let candidate) = suggestion.source,
+                  self.coversWholeInput(candidate) else { return nil }
+            return candidate
+        }.first
+        guard let literal else { return false }
+
+        let raw = rawInput
+        let hasPendingTail = composing.convertTarget.last.map { $0.isASCII && $0.isLetter } ?? false
+        let options = engine.correctionOptions
+        let start = DispatchTime.now()
+        var found: [(candidate: Candidate, input: ComposingText, gain: Float)] = []
+        for variant in TypoCorrector.variants(of: raw) {
+            let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1_000_000_000
+            if elapsed > Self.typoTimeBudget { break }
+            var input = ComposingText()
+            input.insertAtCursorPosition(variant.text, inputStyle: .roman2kana)
+            // ローマ字として読めない綴りは変換するまでもなく捨てる
+            guard TypoCorrector.readsAsKana(input.convertTarget, allowPendingTail: hasPendingTail) else { continue }
+            let result = engine.converter.requestCandidates(input, options: options)
+            guard let best = result.mainResults.first(where: { candidate in
+                !LanguageArbiter.isEnglishText(candidate.text) && Self.covers(candidate, input)
+            }) else { continue }
+            let gain = Float(best.value) - Float(literal.value) - Float(variant.cost) * Self.typoPenalty
+            if gain > 0, best.text != literal.text {
+                found.append((best, input, gain))
+            }
+        }
+        // 変換エンジンの状態を、いま入力中の文字に戻す
+        _ = engine.converter.requestCandidates(composing, options: engine.options)
+        let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1_000_000
+        engine.typoLatency.add(milliseconds: elapsed)
+
+        var seenText = Set<String>()
+        let best = found.sorted { $0.gain > $1.gain }
+            .filter { seenText.insert($0.candidate.text).inserted }
+            .prefix(2)
+        guard let top = best.first else { return false }
+
+        let liveTextBefore = liveIndex.map { suggestions[$0].text }
+        var list = suggestions.filter { !seenText.contains($0.text) }
+        var insertAt = top.gain >= Self.strongCorrectionMargin ? 0 : min(1, list.count)
+        for item in best {
+            correctionInputs.append(item.input)
+            let suggestion = Suggestion(text: item.candidate.text, isEnglish: false,
+                                        source: .correction(item.candidate, correctionInputs.count - 1))
+            list.insert(suggestion, at: insertAt)
+            insertAt += 1
+        }
+        suggestions = list
+        if let liveTextBefore {
+            liveIndex = suggestions.firstIndex { $0.text == liveTextBefore }
+        }
+        return true
     }
 
     /// 英語らしさの点数に応じて候補の並びを決める
@@ -379,6 +486,13 @@ public final class CompositionSession {
         case .diagnostics:
             cancel()
             return ""
+        case .correction(let candidate, let index):
+            guard correctionInputs.indices.contains(index) else { return commitAsIs() }
+            // 直した綴りを入力中の文字にしてから、普通の候補と同じように確定する
+            composing = correctionInputs[index]
+            _ = engine.converter.requestCandidates(composing, options: engine.options)
+            let fixed = Suggestion(text: candidate.text, isEnglish: false, source: .candidate(candidate))
+            return commit(fixed, replacesWholeInput: true)
         }
     }
 

@@ -305,6 +305,10 @@ final class KeyboardViewController: UIInputViewController {
             updateBar()
             return
         }
+        if selection == nil {
+            // 変換を始める時だけ、打ち間違いの直し案を探して候補に加える
+            session.addTypoCorrections()
+        }
         // 候補バーに出ている範囲（最大20件）で順に選ぶ
         let count = min(session.suggestions.count, CandidateBar.maxItems)
         guard count > 0 else { return }

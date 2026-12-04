@@ -147,6 +147,7 @@ final class MyIMEInputController: IMKInputController {
                 // 英語と判定: 英単語を確定して空白を入れる
                 commitSuggestion(0, trailingSpace: true)
             } else {
+                beginSelectionIfNeeded()
                 moveSelection(by: 1)
             }
             return true
@@ -178,6 +179,7 @@ final class MyIMEInputController: IMKInputController {
             }
             return true
         case kVK_DownArrow:
+            beginSelectionIfNeeded()
             moveSelection(by: 1)
             return true
         case kVK_UpArrow:
@@ -220,6 +222,13 @@ final class MyIMEInputController: IMKInputController {
         let direct = text.contains(where: { $0.isUppercase })
         session.insert(text, leftContext: leftContext, direct: direct)
         updateComposingDisplay()
+    }
+
+    /// 変換を始める時（まだ候補を選んでいない時）だけ、打ち間違いの直し案を探して候補に加える
+    private func beginSelectionIfNeeded() {
+        if selection == nil {
+            session.addTypoCorrections()
+        }
     }
 
     private func moveSelection(by delta: Int) {

@@ -98,3 +98,46 @@ final class PunctuationTests: XCTestCase {
         XCTAssertFalse(CompositionSession.isOnlySymbols("ー"))
     }
 }
+
+final class TypoCorrectorTests: XCTestCase {
+    func testNeighborsComeFromKeyboardLayout() {
+        let n = Set(TypoCorrector.neighbors["n"]!.map(\.key))
+        XCTAssertEqual(n, ["b", "m", "h", "j"])
+        let a = Set(TypoCorrector.neighbors["a"]!.map(\.key))
+        XCTAssertEqual(a, ["s", "q", "z"])
+        XCTAssertFalse(a.contains("p"))
+    }
+
+    func testAdjacentKeyMistype() {
+        // お前ら を onaera と打った（n と m は隣）
+        XCTAssertTrue(TypoCorrector.variants(of: "onaera").map(\.text).contains("omaera"))
+    }
+
+    func testSwapAndExtraLetter() {
+        let swapped = TypoCorrector.variants(of: "ohayuo").map(\.text)
+        XCTAssertTrue(swapped.contains("ohayou"))
+        let extra = TypoCorrector.variants(of: "kyouu").map(\.text)
+        XCTAssertTrue(extra.contains("kyou"))
+    }
+
+    func testSameRowIsMoreLikelyThanOtherRows() {
+        let variants = TypoCorrector.variants(of: "na")
+        let m = variants.first { $0.text == "ma" }!
+        let h = variants.first { $0.text == "ha" }!
+        XCTAssertLessThan(m.cost, h.cost)
+        XCTAssertFalse(variants.map(\.text).contains("na"))
+    }
+
+    func testOnlyLowercaseLetters() {
+        XCTAssertTrue(TypoCorrector.variants(of: "Tokyo").isEmpty)
+        XCTAssertTrue(TypoCorrector.variants(of: "a").isEmpty)
+        XCTAssertTrue(TypoCorrector.variants(of: "ab,").isEmpty)
+    }
+
+    func testReadsAsKana() {
+        XCTAssertTrue(TypoCorrector.readsAsKana("おまえら", allowPendingTail: false))
+        XCTAssertFalse(TypoCorrector.readsAsKana("おmえら", allowPendingTail: true))
+        XCTAssertFalse(TypoCorrector.readsAsKana("おまえk", allowPendingTail: false))
+        XCTAssertTrue(TypoCorrector.readsAsKana("おまえk", allowPendingTail: true))
+    }
+}
