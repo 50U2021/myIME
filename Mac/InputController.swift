@@ -22,8 +22,20 @@ final class MyIMEInputController: IMKInputController {
         Int(NSEvent.EventTypeMask.keyDown.rawValue)
     }
 
+    /// 裏で使う英字のキー配列。指定しないと macOS が最後に使った英字配列（カナダ（フランス語）など）を使ってしまう
+    static let baseKeyboardLayout = "com.apple.keylayout.ABC"
+    private static let bundleID = Bundle.main.bundleIdentifier ?? ""
+    private static let japaneseModeID = bundleID + ".Japanese"
+    private static let romanModeID = bundleID + ".Roman"
+
+    private func textClient(_ sender: Any?) -> IMKTextInput? {
+        if let textInput = sender as? IMKTextInput { return textInput }
+        return client()
+    }
+
     override func activateServer(_ sender: Any!) {
         super.activateServer(sender)
+        textClient(sender)?.overrideKeyboard(withKeyboardNamed: Self.baseKeyboardLayout)
         session.resetContext()
     }
 
@@ -40,6 +52,7 @@ final class MyIMEInputController: IMKInputController {
     }
 
     override func setValue(_ value: Any!, forTag tag: Int, client sender: Any!) {
+        textClient(sender)?.overrideKeyboard(withKeyboardNamed: Self.baseKeyboardLayout)
         if let mode = value as? String {
             let japanese = mode.hasSuffix("Japanese")
             if !japanese { commitComposingText() }
@@ -53,15 +66,17 @@ final class MyIMEInputController: IMKInputController {
         guard let event, event.type == .keyDown else { return false }
         let keyCode = Int(event.keyCode)
 
-        // 英数 / かな キー
+        // 英数 / かな キー: MyIME の中で切り替え、macOS にも知らせる（他のキーボードには移らない）
         if keyCode == kVK_JIS_Eisu {
             commitComposingText()
             panel.hide()
             japaneseMode = false
+            textClient(sender)?.selectMode(Self.romanModeID)
             return true
         }
         if keyCode == kVK_JIS_Kana {
             japaneseMode = true
+            textClient(sender)?.selectMode(Self.japaneseModeID)
             return true
         }
         guard japaneseMode else { return false }
