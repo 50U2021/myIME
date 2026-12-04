@@ -119,7 +119,7 @@ build_mac() {
     pkill -x MyIME 2>/dev/null || true
     rm -rf "${HOME}/Library/Input Methods/MyIME.app"
     ditto "${app}" "${HOME}/Library/Input Methods/MyIME.app"
-    echo "インストールしました。"
+    echo "インストールしました（バージョン $(defaults read "${HOME}/Library/Input Methods/MyIME.app/Contents/Info.plist" CFBundleShortVersionString)）。"
 
     say "macOS に入力ソースとして登録"
     xcrun swift "${ROOT}/Tools/register_input_source.swift" "${HOME}/Library/Input Methods/MyIME.app" \

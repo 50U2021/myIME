@@ -36,7 +36,17 @@ final class MyIMEInputController: IMKInputController {
     override func activateServer(_ sender: Any!) {
         super.activateServer(sender)
         textClient(sender)?.overrideKeyboard(withKeyboardNamed: Self.baseKeyboardLayout)
+        // 他のキーボードから戻ってきた時に、前の英字/日本語の状態が残らないよう、
+        // macOS で今選ばれているモード（メニューバーの表示）に合わせる
+        japaneseMode = Self.currentInputSourceID() != Self.romanModeID
         session.resetContext()
+    }
+
+    /// macOS で今選ばれている入力ソースのID
+    private static func currentInputSourceID() -> String? {
+        guard let source = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(),
+              let pointer = TISGetInputSourceProperty(source, kTISPropertyInputSourceID) else { return nil }
+        return Unmanaged<CFString>.fromOpaque(pointer).takeUnretainedValue() as String
     }
 
     override func deactivateServer(_ sender: Any!) {

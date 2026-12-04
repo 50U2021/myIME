@@ -85,7 +85,7 @@
 				<key>tsInputModeScriptKey</key>
 				<string>smRoman</string>
 				<key>tsInputModePrimaryInScriptKey</key>
-				<false/>
+				<true/>
 				<key>tsInputModeDefaultStateKey</key>
 				<true/>
 				<key>tsInputModeIsVisibleKey</key>
