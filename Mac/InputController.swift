@@ -211,6 +211,11 @@ final class MyIMEInputController: IMKInputController {
             moveSelection(by: -1)
             return true
         case kVK_LeftArrow, kVK_RightArrow:
+            // ← で先頭の区切りを縮め、→ で伸ばす（例: よんだい｜ほうがくは → 四大 を選んで確定 → 残りを変換）
+            if session.resizeClause(by: keyCode == kVK_LeftArrow ? -1 : 1) {
+                selection = session.suggestions.isEmpty ? nil : 0
+                updateComposingDisplay()
+            }
             return true
         default:
             break
@@ -327,8 +332,9 @@ final class MyIMEInputController: IMKInputController {
         }
         if let selection, session.suggestions.indices.contains(selection) {
             // スペースで変換中: 候補一覧（1ページ5件）
-            setMarkedText(session.suggestions[selection].text, thick: true)
-            panel.show(items: session.suggestions.map(\.text), selected: selection, footer: nil, cursorRect: cursorRect())
+            setMarkedText(session.suggestions[selection].text + session.clauseRemainder, thick: true)
+            let footer = session.clauseLength == nil ? "←: 区切りを短く" : "←→: 区切りを変える"
+            panel.show(items: session.suggestions.map(\.text), selected: selection, footer: footer, cursorRect: cursorRect())
         } else {
             // 入力中: ライブ変換を表示し、短い予測だけ（最大3件）を出す
             setMarkedText(session.liveText)

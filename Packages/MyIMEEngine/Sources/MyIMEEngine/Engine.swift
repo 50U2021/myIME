@@ -16,6 +16,8 @@ public struct Suggestion: Equatable {
         case diagnostics
         /// 打ち間違いの直し案。番号は CompositionSession.correctionInputs の位置
         case correction(Candidate, Int)
+        /// 区切りを変えた時の、先頭の区切り（文節）だけの候補
+        case clause(Candidate)
     }
 }
 
@@ -133,6 +135,11 @@ public final class CompositionSession {
     public private(set) var englishFirst = false
     public private(set) var englishScore: Double = 0
 
+    // 区切り（文節）: 先頭から何文字（かな）だけを変換するか。nil なら入力全体
+    public private(set) var clauseLength: Int?
+    /// 変換エンジンが考えた、先頭の区切りの長さ（←を押した時の最初の区切り）
+    private var naturalFirstClauseLength: Int?
+
     // 打ち間違いの直し案（スペースで変換を始めた時に1回だけ調べる）
     private var correctionInputs: [ComposingText] = []
     private var correctionsChecked = false
@@ -153,9 +160,15 @@ public final class CompositionSession {
     /// 入力中に表示する文字列（ライブ変換）。削除した直後や、まとまった変換が無い時はひらがな
     public var liveText: String {
         if let liveIndex, suggestions.indices.contains(liveIndex) {
-            return suggestions[liveIndex].text
+            return suggestions[liveIndex].text + clauseRemainder
         }
         return composing.convertTarget
+    }
+
+    /// 区切りを変えている時の、変換しない残りの部分（ひらがな）。区切っていなければ空
+    public var clauseRemainder: String {
+        guard let clauseLength else { return "" }
+        return String(composing.convertTarget.dropFirst(clauseLength))
     }
 
     // MARK: - 入力
@@ -170,6 +183,7 @@ public final class CompositionSession {
         }
         clearPredictions()
         justDeleted = false
+        clauseLength = nil
         if !direct, let japanese = Self.japanesePunctuation[text] {
             // 英語を打っている最中・英語の文脈なら記号はそのまま、そうでなければ「、」「。」「ー」
             let englishNow = isComposing
@@ -218,6 +232,7 @@ public final class CompositionSession {
         guard isComposing else { return }
         composing.deleteBackwardFromCursorPosition(count: 1)
         justDeleted = true
+        clauseLength = nil
         if composing.isEmpty {
             cancel()
         } else {
@@ -236,11 +251,74 @@ public final class CompositionSession {
         englishScore = 0
         correctionInputs = []
         correctionsChecked = false
+        clauseLength = nil
+        naturalFirstClauseLength = nil
+    }
+
+    // MARK: - 区切り（文節）
+
+    /// 先頭の区切りを縮める（delta < 0）・伸ばす（delta > 0）。
+    /// 縮めると、先頭の部分だけの候補（例: よんだい → 四大）が出る。確定すると残りが入力中に残る。
+    /// - Returns: 区切りが変わったら true
+    @discardableResult
+    public func resizeClause(by delta: Int) -> Bool {
+        guard isComposing, !englishFirst else { return false }
+        let total = composing.convertTarget.count
+        guard total >= 2 else { return false }
+        let next: Int
+        if let clauseLength {
+            next = clauseLength + delta
+        } else if delta < 0 {
+            // 最初の1回は、変換エンジンが考えた区切りから始める
+            if let natural = naturalFirstClauseLength, natural < total {
+                next = natural
+            } else {
+                next = total + delta
+            }
+        } else {
+            return false
+        }
+        let clamped = max(1, min(total, next))
+        let newLength: Int? = clamped >= total ? nil : clamped
+        guard newLength != clauseLength else { return false }
+        clauseLength = newLength
+        refresh()
+        return true
+    }
+
+    /// 区切った先頭部分だけを変換して候補にする
+    private func refreshClause(_ length: Int) {
+        var head = composing
+        head.deleteBackwardFromCursorPosition(count: composing.convertTarget.count - length)
+        let result = engine.converter.requestCandidates(head, options: engine.options)
+        var seen = Set<String>()
+        var list: [Suggestion] = []
+        for candidate in result.mainResults where !candidate.text.isEmpty && !Self.isOnlySymbols(candidate.text) {
+            guard Self.covers(candidate, head), seen.insert(candidate.text).inserted else { continue }
+            list.append(Suggestion(text: candidate.text, isEnglish: false, source: .clause(candidate)))
+        }
+        // ひらがなのままも選べるように
+        let kana = head.convertTarget
+        if !seen.contains(kana) {
+            let candidate = Candidate(text: kana, value: -100, composingCount: .surfaceCount(kana.count),
+                                      lastMid: 0, data: [])
+            list.append(Suggestion(text: kana, isEnglish: false, source: .clause(candidate)))
+        }
+        suggestions = list
+        typingPredictions = []
+        liveIndex = list.isEmpty ? nil : 0
+        englishFirst = false
+        // 変換エンジンの状態を入力全体に戻しておく（確定時のずれを防ぐ）
+        _ = engine.converter.requestCandidates(composing, options: engine.options)
     }
 
     private func refresh() {
         correctionInputs = []
         correctionsChecked = false
+        if let clauseLength {
+            refreshClause(clauseLength)
+            return
+        }
         let start = DispatchTime.now()
         let result = engine.converter.requestCandidates(composing, options: engine.options)
         let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1_000_000
@@ -258,7 +336,12 @@ public final class CompositionSession {
         var seen = Set<String>()
         var list: [Suggestion] = []
         let rawIsASCII = rawInput.allSatisfy { $0.isASCII }
-        for candidate in result.mainResults.prefix(30) where !candidate.text.isEmpty {
+        naturalFirstClauseLength = result.firstClauseResults.first.map { candidate in
+            var rest = composing
+            rest.prefixComplete(composingCount: candidate.composingCount)
+            return composing.convertTarget.count - rest.convertTarget.count
+        }
+        for candidate in result.mainResults.prefix(60) where !candidate.text.isEmpty {
             guard seen.insert(candidate.text).inserted else { continue }
             let english = rawIsASCII && LanguageArbiter.isEnglishText(candidate.text)
             list.append(Suggestion(text: candidate.text, isEnglish: english, source: .candidate(candidate)))
@@ -335,7 +418,7 @@ public final class CompositionSession {
     /// - Returns: 直し案を加えたら true
     @discardableResult
     public func addTypoCorrections() -> Bool {
-        guard isComposing, !correctionsChecked, !englishFirst else { return false }
+        guard isComposing, !correctionsChecked, !englishFirst, clauseLength == nil else { return false }
         correctionsChecked = true
         // ローマ字で打った入力だけが対象（大文字・記号・かなを含むなら調べない）
         let allRoman = composing.input.allSatisfy { element in
@@ -445,6 +528,11 @@ public final class CompositionSession {
 
     /// 表示中のライブ変換のまま確定する（Enter）
     public func commitLive() -> String {
+        if clauseLength != nil, let liveIndex, suggestions.indices.contains(liveIndex) {
+            // 区切っている時は、先頭の区切りを確定してから残りもそのまま確定する
+            let head = commit(at: liveIndex)
+            return isComposing ? head + commitLive() : head
+        }
         if let liveIndex, suggestions.indices.contains(liveIndex) {
             return commit(at: liveIndex)
         }
@@ -486,6 +574,24 @@ public final class CompositionSession {
         case .diagnostics:
             cancel()
             return ""
+        case .clause(let candidate):
+            guard let length = clauseLength else { return commitAsIs() }
+            if !candidate.data.isEmpty {
+                engine.converter.updateLearningData(candidate)
+            }
+            composing.prefixComplete(composingCount: .surfaceCount(length))
+            clauseLength = nil
+            // 区切り直した後は、変換エンジンの途中経過を使わずに計算し直す
+            engine.converter.stopComposition()
+            engine.didCommit()
+            if composing.isEmpty {
+                cancel()
+                lastCommitted = candidate.data.isEmpty ? nil : candidate
+            } else {
+                leftContext = String((leftContext + candidate.text).suffix(40))
+                refresh()
+            }
+            return candidate.text
         case .correction(let candidate, let index):
             guard correctionInputs.indices.contains(index) else { return commitAsIs() }
             // 直した綴りを入力中の文字にしてから、普通の候補と同じように確定する
