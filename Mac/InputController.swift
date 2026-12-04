@@ -131,11 +131,9 @@ final class MyIMEInputController: IMKInputController {
         case kVK_Return, kVK_ANSI_KeypadEnter:
             if let selection {
                 commitSuggestion(selection)
-            } else if session.englishFirst {
-                commitSuggestion(0)
             } else {
-                insertText(session.commitAsIs())
-                afterCommit()
+                // 表示中のライブ変換のまま確定（Mac標準の入力と同じタイミング）
+                finishCommit(session.commitLive())
             }
             return true
         case kVK_Space:
@@ -147,7 +145,13 @@ final class MyIMEInputController: IMKInputController {
             }
             return true
         case kVK_Tab:
-            commitSuggestion(selection ?? 0)
+            if let selection {
+                commitSuggestion(selection)
+            } else if !session.typingPredictions.isEmpty {
+                finishCommit(session.commitTypingPrediction(at: 0))
+            } else {
+                finishCommit(session.commitLive())
+            }
             return true
         case kVK_Delete:
             if selection != nil {
@@ -213,8 +217,13 @@ final class MyIMEInputController: IMKInputController {
 
     private func commitSuggestion(_ index: Int, trailingSpace: Bool = false) {
         let text = session.commit(at: index)
+        finishCommit(trailingSpace ? text + " " : text)
+    }
+
+    /// 確定した文字を入れて、残りがあれば入力を続け、無ければ「次の候補」を出す
+    private func finishCommit(_ text: String) {
         selection = nil
-        insertText(trailingSpace ? text + " " : text)
+        insertText(text)
         if session.isComposing {
             updateComposingDisplay()
         } else {
@@ -228,7 +237,7 @@ final class MyIMEInputController: IMKInputController {
             commitSuggestion(selection)
         }
         if session.isComposing {
-            insertText(session.commitAsIs())
+            insertText(session.commitLive())
         }
         selection = nil
         session.clearPredictions()
@@ -269,16 +278,24 @@ final class MyIMEInputController: IMKInputController {
             return
         }
         if let selection, session.suggestions.indices.contains(selection) {
+            // スペースで変換中: 候補一覧（1ページ5件）
             setMarkedText(session.suggestions[selection].text, thick: true)
+            panel.show(items: session.suggestions.map(\.text), selected: selection, footer: nil, cursorRect: cursorRect())
         } else {
-            setMarkedText(session.composingText)
+            // 入力中: ライブ変換を表示し、短い予測だけ（最大3件）を出す
+            setMarkedText(session.liveText)
+            let predictions = session.typingPredictions.map(\.text)
+            if predictions.isEmpty {
+                panel.hide()
+            } else {
+                let footer = session.englishFirst ? "Tab: 採用 / スペース: 英語で確定" : "Tab: 採用"
+                panel.show(items: predictions, selected: nil, footer: footer, cursorRect: cursorRect(), numbered: false)
+            }
         }
-        let footer = session.englishFirst ? "英語: スペースで確定" : nil
-        panel.show(items: session.suggestions.map(\.text), selected: selection, footer: footer, cursorRect: cursorRect())
     }
 
     private func showPredictions() {
-        panel.show(items: session.predictions, selected: predictionSelection, footer: "Tab: 次の候補を選ぶ", cursorRect: cursorRect())
+        panel.show(items: session.predictions, selected: predictionSelection, footer: "Tab: 次の候補を選ぶ", cursorRect: cursorRect(), numbered: false)
     }
 
     // MARK: - クライアント（入力先のアプリ）とのやりとり

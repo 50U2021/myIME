@@ -4,7 +4,10 @@ import Cocoa
 final class CandidatePanel {
     private let panel: NSPanel
     private let label: NSTextField
-    static let maxRows = 9
+    /// 1ページの件数（多いと見づらいので5件）
+    static let maxRows = 5
+    /// 1件の最大文字数（長い候補は「…」で省略）
+    static let maxLength = 24
 
     init() {
         panel = NSPanel(
@@ -44,7 +47,7 @@ final class CandidatePanel {
     ///   - selected: 選択中の行（なければ nil）
     ///   - footer: 最下行の小さな説明
     ///   - cursorRect: 入力位置（画面座標）
-    func show(items: [String], selected: Int?, footer: String?, cursorRect: NSRect) {
+    func show(items: [String], selected: Int?, footer: String?, cursorRect: NSRect, numbered: Bool = true) {
         guard !items.isEmpty else {
             hide()
             return
@@ -61,16 +64,19 @@ final class CandidatePanel {
             let index = start + offset
             let isSelected = index == selected
             if offset > 0 { text.append(NSAttributedString(string: "\n")) }
-            text.append(NSAttributedString(string: "\(offset + 1) ", attributes: [
-                .font: numberFont,
-                .foregroundColor: NSColor.secondaryLabelColor
-            ]))
+            if numbered {
+                text.append(NSAttributedString(string: "\(offset + 1) ", attributes: [
+                    .font: numberFont,
+                    .foregroundColor: NSColor.secondaryLabelColor
+                ]))
+            }
             var attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.labelColor]
             if isSelected {
                 attributes[.backgroundColor] = NSColor.selectedContentBackgroundColor
                 attributes[.foregroundColor] = NSColor.alternateSelectedControlTextColor
             }
-            text.append(NSAttributedString(string: " \(item) ", attributes: attributes))
+            let shown = item.count > Self.maxLength ? String(item.prefix(Self.maxLength - 1)) + "…" : item
+            text.append(NSAttributedString(string: " \(shown) ", attributes: attributes))
         }
         if let footer {
             text.append(NSAttributedString(string: "\n\(footer)", attributes: [

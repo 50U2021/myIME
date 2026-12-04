@@ -308,11 +308,14 @@ final class KeyboardViewController: UIInputViewController {
         }
         if let selection {
             commit(selection)
-        } else if session.englishFirst {
-            commit(0)
         } else {
-            finishMarkedText(session.commitAsIs())
-            afterCommit()
+            // 表示中のライブ変換のまま確定
+            finishMarkedText(session.commitLive())
+            if session.isComposing {
+                updateComposing()
+            } else {
+                afterCommit()
+            }
         }
     }
 
@@ -352,7 +355,7 @@ final class KeyboardViewController: UIInputViewController {
             commit(selection)
         }
         if session.isComposing {
-            finishMarkedText(session.commitAsIs())
+            finishMarkedText(session.commitLive())
         }
         selection = nil
     }
@@ -371,7 +374,7 @@ final class KeyboardViewController: UIInputViewController {
             if let selection, session.suggestions.indices.contains(selection) {
                 shown = session.suggestions[selection].text
             } else {
-                shown = session.composingText
+                shown = session.liveText
             }
             textDocumentProxy.setMarkedText(shown, selectedRange: NSRange(location: (shown as NSString).length, length: 0))
         } else {
@@ -423,7 +426,8 @@ final class CandidateBar: UIScrollView {
         stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         for (index, item) in items.prefix(Self.maxItems).enumerated() {
             var config = UIButton.Configuration.plain()
-            config.title = item
+            // 長い候補は「…」で省略
+            config.title = item.count > 20 ? String(item.prefix(19)) + "…" : item
             config.baseForegroundColor = .label
             config.contentInsets = .init(top: 4, leading: 10, bottom: 4, trailing: 10)
             if index == selected || (selected == nil && highlightFirst && index == 0) {

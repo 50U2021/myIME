@@ -43,7 +43,8 @@ public final class IMEEngine {
     var options: ConvertRequestOptions {
         ConvertRequestOptions(
             N_best: 10,
-            requireJapanesePrediction: .autoMix,
+            // 予測は変換候補と混ぜず、別枠（最大3件）で受け取る
+            requireJapanesePrediction: .manualMix,
             requireEnglishPrediction: .disabled,
             keyboardLanguage: .ja_JP,
             // ローマ字入力中にも英単語候補を出す（並び順は LanguageArbiter で決める）
@@ -106,7 +107,13 @@ public final class CompositionSession {
         return result
     }
 
+    /// 変換候補（スペースで選ぶ一覧）
     public private(set) var suggestions: [Suggestion] = []
+    /// 入力中に出す予測（最大3件）
+    public private(set) var typingPredictions: [Suggestion] = []
+    /// ライブ変換で表示する候補の位置（nil ならひらがなのまま表示）
+    public private(set) var liveIndex: Int?
+    private var justDeleted = false
     /// 英語を最優先にしている（スペースで英単語＋空白を確定してよい）
     public private(set) var englishFirst = false
     public private(set) var englishScore: Double = 0
@@ -124,6 +131,14 @@ public final class CompositionSession {
     /// 入力中の文字（ひらがな＋打ちかけのローマ字）
     public var composingText: String { composing.convertTarget }
 
+    /// 入力中に表示する文字列（ライブ変換）。削除した直後や、まとまった変換が無い時はひらがな
+    public var liveText: String {
+        if let liveIndex, suggestions.indices.contains(liveIndex) {
+            return suggestions[liveIndex].text
+        }
+        return composing.convertTarget
+    }
+
     // MARK: - 入力
 
     /// 文字を入力する。
@@ -135,6 +150,7 @@ public final class CompositionSession {
             self.leftContext = String(leftContext.suffix(40))
         }
         clearPredictions()
+        justDeleted = false
         if !direct, let japanese = Self.japanesePunctuation[text] {
             // 英語を打っている最中・英語の文脈なら記号はそのまま、そうでなければ「、」「。」「ー」
             let englishNow = isComposing
@@ -152,6 +168,7 @@ public final class CompositionSession {
     public func deleteBackward() {
         guard isComposing else { return }
         composing.deleteBackwardFromCursorPosition(count: 1)
+        justDeleted = true
         if composing.isEmpty {
             cancel()
         } else {
@@ -164,6 +181,8 @@ public final class CompositionSession {
         composing.stopComposition()
         engine.converter.stopComposition()
         suggestions = []
+        typingPredictions = []
+        liveIndex = nil
         englishFirst = false
         englishScore = 0
     }
@@ -177,6 +196,8 @@ public final class CompositionSession {
         // 診断表示
         if rawInput == "zzstats" {
             suggestions = [Suggestion(text: engine.diagnosticsText, isEnglish: false, source: .diagnostics)]
+            typingPredictions = suggestions
+            liveIndex = nil
             englishFirst = false
             return
         }
@@ -208,6 +229,37 @@ public final class CompositionSession {
         englishScore = score
         suggestions = Self.order(list, score: score, rawInput: rawInput)
         englishFirst = score >= LanguageArbiter.englishFirstThreshold && (suggestions.first?.isEnglish ?? false)
+
+        // 入力中の予測（最大3件）
+        var predictionSeen = Set<String>()
+        typingPredictions = result.predictionResults.compactMap { candidate in
+            guard !candidate.text.isEmpty, predictionSeen.insert(candidate.text).inserted else { return nil }
+            return Suggestion(text: candidate.text, isEnglish: false, source: .candidate(candidate))
+        }.prefix(3).map { $0 }
+        if englishFirst, let english = suggestions.first, !predictionSeen.contains(english.text) {
+            typingPredictions.insert(english, at: 0)
+            typingPredictions = Array(typingPredictions.prefix(3))
+        }
+
+        // ライブ変換: 入力全体をまとめて変換した最上位の候補
+        if justDeleted {
+            liveIndex = nil
+        } else if englishFirst {
+            liveIndex = 0
+        } else if composing.convertTarget.count > 1 {
+            liveIndex = suggestions.firstIndex { suggestion in
+                guard !suggestion.isEnglish, case .candidate(let candidate) = suggestion.source else { return false }
+                return coversWholeInput(candidate)
+            }
+        } else {
+            liveIndex = nil
+        }
+    }
+
+    private func coversWholeInput(_ candidate: Candidate) -> Bool {
+        var copy = composing
+        copy.prefixComplete(composingCount: candidate.composingCount)
+        return copy.isEmpty
     }
 
     /// 英語らしさの点数に応じて候補の並びを決める
@@ -243,19 +295,43 @@ public final class CompositionSession {
     /// 候補が入力の一部だけを変換したもの（最初の文節など）なら、残りは入力中のまま残る。
     public func commit(at index: Int) -> String {
         guard suggestions.indices.contains(index) else { return commitAsIs() }
-        let suggestion = suggestions[index]
+        return commit(suggestions[index])
+    }
+
+    /// 入力中の予測を採用して確定する
+    public func commitTypingPrediction(at index: Int) -> String {
+        guard typingPredictions.indices.contains(index) else { return commitAsIs() }
+        // 予測は入力より長いことがあるので、入力全体を置き換えるものとして扱う
+        return commit(typingPredictions[index], replacesWholeInput: true)
+    }
+
+    /// 表示中のライブ変換のまま確定する（Enter）
+    public func commitLive() -> String {
+        if let liveIndex, suggestions.indices.contains(liveIndex) {
+            return commit(at: liveIndex)
+        }
+        return commitAsIs()
+    }
+
+    private func commit(_ suggestion: Suggestion, replacesWholeInput: Bool = false) -> String {
         let raw = rawInput
         let ambiguous = suggestions.contains(where: { $0.isEnglish }) && suggestions.contains(where: { !$0.isEnglish })
         switch suggestion.source {
         case .candidate(let candidate):
             engine.converter.setCompletedData(candidate)
             engine.converter.updateLearningData(candidate)
-            composing.prefixComplete(composingCount: candidate.composingCount)
+            if replacesWholeInput || coversWholeInput(candidate) {
+                composing = ComposingText()
+            } else {
+                composing.prefixComplete(composingCount: candidate.composingCount)
+            }
             if ambiguous { engine.history.record(raw: raw, choseEnglish: suggestion.isEnglish) }
             engine.didCommit()
             if composing.isEmpty {
                 engine.converter.stopComposition()
                 suggestions = []
+                typingPredictions = []
+                liveIndex = nil
                 englishFirst = false
                 lastCommitted = suggestion.isEnglish ? nil : candidate
             } else {
@@ -297,7 +373,7 @@ public final class CompositionSession {
             guard case .additional = candidate.type, !candidate.text.isEmpty else { return false }
             return seen.insert(candidate.text).inserted
         }
-        predictionCandidates = Array(predictionCandidates.prefix(10))
+        predictionCandidates = Array(predictionCandidates.prefix(3))
         predictions = predictionCandidates.map(\.text)
     }
 

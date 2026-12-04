@@ -1,4 +1,4 @@
-# MyIME v0.1
+# MyIME v0.2
 
 Mac と iPhone で使う、自作の日本語入力（予測変換）です。
 かな漢字変換の土台は [AzooKeyKanaKanjiConverter](https://github.com/azooKey/AzooKeyKanaKanjiConverter)（MITライセンス）です。
@@ -60,13 +60,14 @@ git clone https://github.com/50U2021/myime ~/MyIME
 
 | キー | 動き |
 |---|---|
-| スペース | 変換（英語と判定された時は英単語＋空白で確定） |
-| ↑ ↓ / 1〜9 | 候補を選ぶ |
-| Tab | 先頭（または選択中）の候補で確定 |
-| Enter | 確定 |
+| （打っている間） | 自動で漢字に変換して表示（ライブ変換）。短い予測を最大3件表示 |
+| Enter | 表示されている変換結果のまま確定 |
+| スペース | 候補一覧を出して選ぶ（1ページ5件）。英語と判定された時は英単語＋空白で確定 |
+| ↑ ↓ / 1〜5 | 候補を選ぶ |
+| Tab | 予測の1番目を採用（候補一覧を出している時は選択中の候補で確定） |
 | Esc | 取り消し |
 | 英数 / かな | 英字入力と日本語入力の切り替え |
-| 確定後に Tab | 「次の候補」を選ぶ（Enter で入力） |
+| 確定後に Tab | 「次の候補」（最大3件）を選ぶ（Enter で入力） |
 
 ## iPhoneで使う
 1. Xcode → Settings → Accounts で Apple ID を追加します。無料の Apple ID でも使えます。
